@@ -341,3 +341,63 @@ def test_check_abi_runs_on_the_build_not_the_source(tmp_path):
     kernel_ci.stage_build(ctx, kr)
     (abi,) = [c for c in calls if "check-abi" in c]
     assert abi[-1] == str(tmp_path / "out" / "build")
+
+
+def test_ci_build_picks_the_cached_rocm_variant():
+    """--ci builds the newest Torch (or stable ABI) built with ROCm 7.1, whose
+    toolchain is in the binary cache, not kernel-builder's backendCi (ROCm 7.14)."""
+    per_torch = [
+        "torch210-rocm71-x86_64-linux",
+        "torch213-rocm71-x86_64-linux",
+        "torch213-rocm72-x86_64-linux",
+        "torch215-rocm714-x86_64-linux",
+    ]
+    assert kernel_ci.pick_ci_build(per_torch, "7.1") == "torch213-rocm71-x86_64-linux"
+    stable = [
+        "torch-stable-abi210-rocm71-x86_64-linux",
+        "torch-stable-abi210-rocm714-x86_64-linux",
+    ]
+    assert (
+        kernel_ci.pick_ci_build(stable, "7.1")
+        == "torch-stable-abi210-rocm71-x86_64-linux"
+    )
+    assert kernel_ci.pick_ci_build(["torch215-rocm714-x86_64-linux"], "7.1") is None
+
+
+def test_ci_build_attr(tmp_path, monkeypatch):
+    variants = '["torch213-rocm71-x86_64-linux", "torch215-rocm714-x86_64-linux"]'
+    monkeypatch.setattr(
+        kernel_ci.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=variants, stderr=""),
+    )
+    ctx = SimpleNamespace(args=SimpleNamespace(ci_test_rocm="7.1"), dry_run=False)
+    kr = kernel_ci.KernelRun({"path": "k"}, tmp_path, tmp_path)
+    log = tmp_path / "build.log"
+    attr = kernel_ci.ci_build_attr(ctx, kr, log, "rocm")
+    assert attr == ".#redistributable.torch213-rocm71-x86_64-linux"
+    assert kernel_ci.ci_build_attr(ctx, kr, log, "cuda") == ".#backendCi.cuda"
+    ctx.args.ci_test_rocm = ""  # kernel-builder's own choice
+    assert kernel_ci.ci_build_attr(ctx, kr, log, "rocm") == ".#backendCi.rocm"
+    ctx.args.ci_test_rocm = "6.0"  # no such variant: fall back, with a warning
+    assert kernel_ci.ci_build_attr(ctx, kr, log, "rocm") == ".#backendCi.rocm"
+
+
+def test_build_stage_targets(tmp_path):
+    """What nix builds: the cached ROCm variant with --ci, every variant without."""
+
+    def built(ci: bool) -> str:
+        calls = []
+        ctx = SimpleNamespace(
+            args=SimpleNamespace(ci=ci, no_hf_cache_check=True),
+            env={"nix": True},
+            dry_run=True,
+            run=lambda cmd, log, cwd=None: calls.append(cmd) or (0, 0.0),
+        )
+        out = tmp_path / ("ci" if ci else "all")
+        kernel_ci.stage_build(ctx, kernel_ci.KernelRun({"path": "k"}, tmp_path, out))
+        (cmd,) = [c for c in calls if c[:2] == ["nix", "build"]]
+        return cmd[3]
+
+    assert built(True) == ".#redistributable.<newest variant with ROCm 7.1>"
+    assert built(False) == ".#backendBundle.rocm"

@@ -66,7 +66,7 @@ on:
         required: true
         type: string
       variants:
-        description: "ci: one representative variant (.#backendCi); all: every variant (.#backendBundle)"
+        description: "ci: one variant (the newest Torch with ROCm 7.1); all: every variant (.#backendBundle)"
         required: false
         type: string
         default: ci

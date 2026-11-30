@@ -89,7 +89,7 @@ changes:
 
 - **Validate**: the maintainers registry, how the kernel is wrapped
   (`scripts/check_wrapping.py --community`), and `kernel-builder check-config`.
-- **Build and GPU test**: one representative ROCm variant with kernel-builder, then the
+- **Build and GPU test**: one ROCm variant (the newest Torch with ROCm 7.1) with kernel-builder, then the
   `kernels_ci` tests on an MI350, loading the fresh build through `get_kernel()`.
 
 Initially, CI tests on an MI350 only; more hardware variants will be added shortly.

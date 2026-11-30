@@ -9,8 +9,8 @@
 #                version bump AGENTS.md asks for (against the base commit).
 #                GitHub-hosted runner.
 #   build/test   for each GPU in the kernel's rocm-archs that CI has a runner for
-#                ([ci-runners] in ci/community.toml): one representative ROCm
-#                variant, check-abi, then `pytest -m kernels_ci` through
+#                ([ci-runners] in ci/community.toml): one ROCm variant (the newest
+#                Torch with ROCm 7.1, whose toolchain is cached), check-abi, then `pytest -m kernels_ci` through
 #                `get_kernel()` on that GPU (rocm-build-test.yml). Every one of them
 #                gates the pull request; GPUs the kernel doesn't list aren't tested.
 #

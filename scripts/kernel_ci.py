@@ -4,8 +4,10 @@
   validate   check it is wrapped correctly for Hugging Face's kernel-builder
              (scripts/check_wrapping.py, with the community rules unless
              --hf-rules-only), then kernel-builder check-config
-  build      nix build .#backendBundle.<backend> (every variant; --ci for one
-             representative variant), then kernel-builder check-abi
+  build      nix build .#backendBundle.<backend> (every variant), or with --ci one
+             variant: for ROCm the newest Torch with the CI test's ROCm 7.1
+             (.#redistributable.<variant>), whose toolchain is in the binary cache;
+             then kernel-builder check-abi on that build
   test       nix build the ci-test of the newest Torch with ROCm 7.1
              (.#ciTests.<variant>; --ci-test-rocm) and run it on the AMD GPU
              (pytest -m kernels_ci)
@@ -224,6 +226,53 @@ def pick_ci_test(variants: list[str], rocm: str) -> str | None:
     return max(found, key=torch, default=None)
 
 
+def pick_ci_build(variants: list[str], rocm: str) -> str | None:
+    """The build variant with the newest Torch (or stable ABI) built against ROCm
+    `rocm`, e.g. torch213-rocm71-x86_64-linux or torch-stable-abi210-rocm71-..."""
+    tag = f"-rocm{rocm.replace('.', '')}-"
+    version = re.compile(r"torch(?:-stable-abi)?(\d)(\d+)-")
+
+    def key(v: str) -> tuple[int, int]:
+        m = version.match(v)
+        return (int(m[1]), int(m[2]))
+
+    found = [v for v in variants if tag in v and version.match(v)]
+    return max(found, key=key, default=None)
+
+
+def ci_build_attr(ctx, kr: KernelRun, log: Path, backend: str) -> str:
+    """The --ci build for `backend`. For ROCm: the newest variant built with the CI
+    test's ROCm (`.#redistributable.<variant>`), whose toolchain is in the binary
+    cache. Kernel-builder's own `.#backendCi` is its first ROCm variant, ROCm 7.14 at
+    torch-2.15.0-final, whose toolchain isn't: it would build LLVM from source."""
+    rocm = getattr(ctx.args, "ci_test_rocm", CI_TEST_ROCM)
+    fallback = f".#backendCi.{backend}"
+    if backend != "rocm" or not rocm:
+        return fallback
+    if ctx.dry_run:
+        return f".#redistributable.<newest variant with ROCm {rocm}>"
+    cmd = ["nix", "eval", "--json", ".#variants"]
+    r = subprocess.run(
+        cmd, cwd=kr.kernel_dir, env=env_for(True), capture_output=True, text=True
+    )
+    with log.open("a") as f:
+        f.write(f"$ (cd {shlex.quote(str(kr.kernel_dir))} && {shlex.join(cmd)})\n")
+        f.write(r.stderr + r.stdout)
+    try:
+        variant = (
+            pick_ci_build(json.loads(r.stdout), rocm) if r.returncode == 0 else None
+        )
+    except ValueError:
+        variant = None
+    if variant:
+        return f".#redistributable.{variant}"
+    print(
+        f"    WARNING no build variant with ROCm {rocm}; using {fallback}",
+        flush=True,
+    )
+    return fallback
+
+
 def ci_test_attr(ctx, kr: KernelRun, log: Path) -> str:
     """The ci-test to build: `.#ciTests.<variant>` for --ci-test-rocm, else `.#ci-test`."""
     rocm = ctx.args.ci_test_rocm
@@ -437,18 +486,18 @@ def stage_build(ctx, kr: KernelRun) -> StageResult:
     if res := cache_check(ctx):
         return res
     backends = kr.entry.get("backends", ["rocm"])
-    target = "backendCi" if ctx.args.ci else "backendBundle"
     log = kr.out / "build.log"
     heavy = []
     for b in backends:
         link = kr.out / f"result-{b}"
-        heavy += toolchain_builds(ctx, f".#{target}.{b}", kr, log)
+        attr = ci_build_attr(ctx, kr, log, b) if ctx.args.ci else f".#backendBundle.{b}"
+        heavy += toolchain_builds(ctx, attr, kr, log)
         rc, _ = ctx.run(
             [
                 "nix",
                 "build",
                 "-L",
-                f".#{target}.{b}",
+                attr,
                 "--out-link",
                 link,
                 *concurrency_args(kr.name, b),
@@ -458,11 +507,11 @@ def stage_build(ctx, kr: KernelRun) -> StageResult:
         )
         if rc:
             return StageResult(
-                "fail", message=f"nix build .#{target}.{b} failed (see build.log)"
+                "fail", message=f"nix build {attr} failed (see build.log)"
             )
         if not ctx.dry_run:
             shutil.copytree(link, build, symlinks=False, dirs_exist_ok=True)
-    details = {"target": target, "backends": backends}
+    details = {"target": "ci" if ctx.args.ci else "backendBundle", "backends": backends}
     if heavy:
         details["toolchain_from_source"] = heavy
     if kr.info and kr.info.framework != "torch-noarch":
@@ -767,7 +816,8 @@ def add_run_args(r: argparse.ArgumentParser, all_stages: list[str]) -> None:
     r.add_argument(
         "--ci",
         action="store_true",
-        help="build one representative variant (.#backendCi) instead of all",
+        help="build one variant instead of all: for ROCm the newest Torch with "
+        "--ci-test-rocm (.#redistributable.<variant>, cached); else .#backendCi",
     )
     r.add_argument(
         "--hf-rules-only",
@@ -788,9 +838,9 @@ def add_run_args(r: argparse.ArgumentParser, all_stages: list[str]) -> None:
     r.add_argument(
         "--ci-test-rocm",
         default=CI_TEST_ROCM,
-        help="run the GPU test built for the newest Torch with this ROCm version "
-        f"(default {CI_TEST_ROCM}, whose toolchain is in the binary cache); "
-        "'' for kernel-builder's own .#ci-test",
+        help="run the GPU test, and the --ci build, for the newest Torch with this "
+        f"ROCm version (default {CI_TEST_ROCM}, whose toolchain is in the binary "
+        "cache); '' for kernel-builder's own .#ci-test and .#backendCi",
     )
     r.add_argument(
         "--no-hf-cache-check",
